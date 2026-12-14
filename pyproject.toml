@@ -1,0 +1,17 @@
+[project]
+name = "hydroscale-dc"
+version = "0.1.0"
+description = "Groundwater cooling-tower scaling risk and spatial ML platform for water-efficient Indian data centers."
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "pydantic>=2.7.0",
+    "pandas>=2.2.0",
+    "pymupdf>=1.24.0",
+    "scikit-learn>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
