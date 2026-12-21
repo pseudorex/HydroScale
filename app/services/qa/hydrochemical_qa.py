@@ -59,127 +59,127 @@ MICE_COLS: tuple[str, ...] = ("ph", "ec", "ca", "mg", "na", "k", "hco3", "co3", 
 LT_PATTERN = re.compile(r"^<\s*(\d+(?:\.\d+)?)$")
 
 
-def parse_bdl_replacement(raw_val: Any, param: str) -> float:
+def parse_bdl_replacement(raw_value: Any, parameter: str) -> float:
     """Return 0.5 * DL for '<X' strings or standard fallback detection limits."""
-    if raw_val is not None:
-        m = LT_PATTERN.match(str(raw_val).strip())
-        if m:
-            return 0.5 * float(m.group(1))
-    dl = DEFAULT_DETECTION_LIMITS_MG_L.get(param, 1.0)
-    return 0.5 * dl
+    if raw_value is not None:
+        less_than_match = LT_PATTERN.match(str(raw_value).strip())
+        if less_than_match:
+            return 0.5 * float(less_than_match.group(1))
+    detection_limit = DEFAULT_DETECTION_LIMITS_MG_L.get(parameter, 1.0)
+    return 0.5 * detection_limit
 
 
-def resolve_bdl_values(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
+def resolve_bdl_values(records_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
     """Replace BDL-flagged ion values with 0.5 * detection limit."""
-    out = df.copy()
+    resolved_df = records_df.copy()
     bdl_counts: dict[str, int] = {}
-    for ion in (*MAJOR_IONS, "sio2"):
-        status_col = f"{ion}_status"
-        raw_col = f"{ion}_raw"
-        if status_col not in out.columns or ion not in out.columns:
-            bdl_counts[ion] = 0
+    for ion_name in (*MAJOR_IONS, "sio2"):
+        status_column = f"{ion_name}_status"
+        raw_column = f"{ion_name}_raw"
+        if status_column not in resolved_df.columns or ion_name not in resolved_df.columns:
+            bdl_counts[ion_name] = 0
             continue
-        mask = out[status_col] == "bdl"
-        count = int(mask.sum())
-        bdl_counts[ion] = count
-        if count > 0:
-            if raw_col in out.columns:
-                out.loc[mask, ion] = out.loc[mask, raw_col].apply(
-                    lambda v, p=ion: parse_bdl_replacement(v, p)
+        bdl_mask = resolved_df[status_column] == "bdl"
+        bdl_count = int(bdl_mask.sum())
+        bdl_counts[ion_name] = bdl_count
+        if bdl_count > 0:
+            if raw_column in resolved_df.columns:
+                resolved_df.loc[bdl_mask, ion_name] = resolved_df.loc[bdl_mask, raw_column].apply(
+                    lambda cell_value, target_ion=ion_name: parse_bdl_replacement(cell_value, target_ion)
                 )
             else:
-                out.loc[mask, ion] = 0.5 * DEFAULT_DETECTION_LIMITS_MG_L.get(ion, 1.0)
-    return out, bdl_counts
+                resolved_df.loc[bdl_mask, ion_name] = 0.5 * DEFAULT_DETECTION_LIMITS_MG_L.get(ion_name, 1.0)
+    return resolved_df, bdl_counts
 
 
-def filter_physical_validity(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
+def filter_physical_validity(records_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
     """Apply geographic, core-ion completeness, and physical plausibility filters."""
-    attrition: dict[str, int] = {"raw_total": len(df)}
+    attrition: dict[str, int] = {"raw_total": len(records_df)}
 
-    m_coords = df["coords_valid_india"].fillna(False).astype(bool)
-    df_coords = df[m_coords].copy()
-    attrition["valid_india_coords"] = len(df_coords)
+    valid_coords_mask = records_df["coords_valid_india"].fillna(False).astype(bool)
+    coords_valid_df = records_df[valid_coords_mask].copy()
+    attrition["valid_india_coords"] = len(coords_valid_df)
 
     # Require core ions present so CBE isn't computed on empty rows
-    m_core = df_coords[list(CORE_REQUIRED_IONS)].notna().all(axis=1)
-    df_core = df_coords[m_core].copy()
-    attrition["core_ions_present"] = len(df_core)
+    core_ions_mask = coords_valid_df[list(CORE_REQUIRED_IONS)].notna().all(axis=1)
+    core_ions_df = coords_valid_df[core_ions_mask].copy()
+    attrition["core_ions_present"] = len(core_ions_df)
 
     # Physical bounds: pH in [3, 12], EC > 0, no negative ion concentrations
-    m_ph = df_core["ph"].between(3.0, 12.0, inclusive="both")
-    m_ec = df_core["ec"] > 0.0
-    m_non_neg = pd.Series(True, index=df_core.index)
-    for ion in MAJOR_IONS:
-        if ion in df_core.columns:
-            col_vals = df_core[ion]
-            m_non_neg &= col_vals.isna() | (col_vals >= 0.0)
-    if "sio2" in df_core.columns:
-        m_non_neg &= df_core["sio2"].isna() | (df_core["sio2"] >= 0.0)
+    valid_ph_mask = core_ions_df["ph"].between(3.0, 12.0, inclusive="both")
+    valid_ec_mask = core_ions_df["ec"] > 0.0
+    non_negative_mask = pd.Series(True, index=core_ions_df.index)
+    for ion_name in MAJOR_IONS:
+        if ion_name in core_ions_df.columns:
+            ion_values = core_ions_df[ion_name]
+            non_negative_mask &= ion_values.isna() | (ion_values >= 0.0)
+    if "sio2" in core_ions_df.columns:
+        non_negative_mask &= core_ions_df["sio2"].isna() | (core_ions_df["sio2"] >= 0.0)
 
-    df_phys = df_core[m_ph & m_ec & m_non_neg].copy()
-    attrition["physically_plausible"] = len(df_phys)
-    attrition["removed_negative_or_bad_ph_ec"] = len(df_core) - len(df_phys)
-    return df_phys, attrition
+    physical_df = core_ions_df[valid_ph_mask & valid_ec_mask & non_negative_mask].copy()
+    attrition["physically_plausible"] = len(physical_df)
+    attrition["removed_negative_or_bad_ph_ec"] = len(core_ions_df) - len(physical_df)
+    return physical_df, attrition
 
 
-def compute_ionic_charge_balance(df: pd.DataFrame, prefix: str = "") -> pd.DataFrame:
+def compute_ionic_charge_balance(records_df: pd.DataFrame, prefix: str = "") -> pd.DataFrame:
     """
     Compute sum of cations (meq/L), sum of anions (meq/L), and CBE (%).
     Missing secondary ions (e.g. CO3, SO4, NO3, F) contribute 0 meq/L in measured CBE.
     """
-    out = df.copy()
-    cations = pd.Series(0.0, index=out.index)
-    for ion, eq_w in CATION_EQ_WEIGHTS.items():
-        if ion in out.columns:
-            cations += out[ion].fillna(0.0) / eq_w
+    result_df = records_df.copy()
+    cations_meq = pd.Series(0.0, index=result_df.index)
+    for ion_name, eq_weight in CATION_EQ_WEIGHTS.items():
+        if ion_name in result_df.columns:
+            cations_meq += result_df[ion_name].fillna(0.0) / eq_weight
 
-    anions = pd.Series(0.0, index=out.index)
-    for ion, eq_w in ANION_EQ_WEIGHTS.items():
-        if ion in out.columns:
-            anions += out[ion].fillna(0.0) / eq_w
+    anions_meq = pd.Series(0.0, index=result_df.index)
+    for ion_name, eq_weight in ANION_EQ_WEIGHTS.items():
+        if ion_name in result_df.columns:
+            anions_meq += result_df[ion_name].fillna(0.0) / eq_weight
 
-    denom = cations + anions
-    cbe = np.where(denom > 0.0, 100.0 * (cations - anions) / denom, np.nan)
+    total_meq = cations_meq + anions_meq
+    cbe_percent = np.where(total_meq > 0.0, 100.0 * (cations_meq - anions_meq) / total_meq, np.nan)
 
-    out[f"{prefix}cations_meq"] = cations
-    out[f"{prefix}anions_meq"] = anions
-    out[f"{prefix}cbe_pct"] = cbe
-    out[f"{prefix}passes_cbe_10pct"] = pd.Series(cbe, index=out.index).abs() <= 10.0
-    out[f"{prefix}passes_cbe_5pct"] = pd.Series(cbe, index=out.index).abs() <= 5.0
-    return out
+    result_df[f"{prefix}cations_meq"] = cations_meq
+    result_df[f"{prefix}anions_meq"] = anions_meq
+    result_df[f"{prefix}cbe_pct"] = cbe_percent
+    result_df[f"{prefix}passes_cbe_10pct"] = pd.Series(cbe_percent, index=result_df.index).abs() <= 10.0
+    result_df[f"{prefix}passes_cbe_5pct"] = pd.Series(cbe_percent, index=result_df.index).abs() <= 5.0
+    return result_df
 
 
 def impute_secondary_ions_mice(
-    df: pd.DataFrame, random_state: int = 42
+    records_df: pd.DataFrame, random_state: int = 42
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """
     Impute missing secondary ions (CO3, SO4, NO3, F) via MICE with non-negativity constraint.
     SiO2 is intentionally excluded so Step 3 estimates it via geology-informed Random Forest.
     """
-    out = df.copy()
-    cols = [c for c in MICE_COLS if c in out.columns]
+    imputed_df = records_df.copy()
+    available_cols = [col_name for col_name in MICE_COLS if col_name in imputed_df.columns]
     imputed_counts: dict[str, int] = {}
-    for c in cols:
-        miss_mask = out[c].isna()
-        imputed_counts[c] = int(miss_mask.sum())
-        out[f"{c}_is_mice_imputed"] = miss_mask
+    for col_name in available_cols:
+        missing_mask = imputed_df[col_name].isna()
+        imputed_counts[col_name] = int(missing_mask.sum())
+        imputed_df[f"{col_name}_is_mice_imputed"] = missing_mask
 
     if sum(imputed_counts.values()) == 0:
-        return out, imputed_counts
+        return imputed_df, imputed_counts
 
-    imputer = IterativeImputer(
+    mice_imputer = IterativeImputer(
         max_iter=15,
         min_value=0.0,
         random_state=random_state,
         sample_posterior=False,
     )
-    imputed_arr = imputer.fit_transform(out[cols])
-    out[cols] = imputed_arr
-    return out, imputed_counts
+    imputed_array = mice_imputer.fit_transform(imputed_df[available_cols])
+    imputed_df[available_cols] = imputed_array
+    return imputed_df, imputed_counts
 
 
 def detect_iforest_outliers(
-    df: pd.DataFrame,
+    records_df: pd.DataFrame,
     fit_mask: pd.Series | None = None,
     contamination: float = 0.01,
     random_state: int = 42,
@@ -188,28 +188,28 @@ def detect_iforest_outliers(
     Flag multivariate hydrochemical anomalies using Isolation Forest on
     pH + log1p(EC) + log1p(major ions).
     """
-    out = df.copy()
-    feat_cols = [c for c in MICE_COLS if c in out.columns]
-    X = out[feat_cols].copy()
-    for c in feat_cols:
-        if c != "ph":
-            X[c] = np.log1p(np.clip(X[c].astype(float), 0.0, None))
+    flagged_df = records_df.copy()
+    feature_cols = [col_name for col_name in MICE_COLS if col_name in flagged_df.columns]
+    feature_matrix = flagged_df[feature_cols].copy()
+    for col_name in feature_cols:
+        if col_name != "ph":
+            feature_matrix[col_name] = np.log1p(np.clip(feature_matrix[col_name].astype(float), 0.0, None))
 
     if fit_mask is not None and int(fit_mask.sum()) >= 50:
-        X_fit = X.loc[fit_mask]
+        fit_feature_matrix = feature_matrix.loc[fit_mask]
     else:
-        X_fit = X
+        fit_feature_matrix = feature_matrix
 
-    iso = IsolationForest(
+    isolation_forest = IsolationForest(
         n_estimators=200,
         contamination=contamination,
         random_state=random_state,
         n_jobs=-1,
     )
-    iso.fit(X_fit)
-    preds = iso.predict(X)  # -1 = outlier, 1 = inlier
-    scores = iso.decision_function(X)
+    isolation_forest.fit(fit_feature_matrix)
+    predictions = isolation_forest.predict(feature_matrix)  # -1 = outlier, 1 = inlier
+    anomaly_scores = isolation_forest.decision_function(feature_matrix)
 
-    out["is_outlier_iforest"] = preds == -1
-    out["iforest_score"] = scores
-    return out
+    flagged_df["is_outlier_iforest"] = predictions == -1
+    flagged_df["iforest_score"] = anomaly_scores
+    return flagged_df

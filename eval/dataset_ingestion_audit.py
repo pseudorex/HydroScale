@@ -58,206 +58,213 @@ CHEM_RAW_COLS = [
 BDL_RE = re.compile(r"^(?:bdl|<\s*\d+(?:\.\d+)?|nd|traces?)$", re.IGNORECASE)
 
 
-def parse_chem_value(val: object) -> tuple[float | None, str]:
+def parse_chem_value(raw_value: object) -> tuple[float | None, str]:
     """Return numeric float (or None) and status: valid, bdl, missing, or unparseable."""
-    if val is None:
+    if raw_value is None:
         return None, "missing"
-    s = str(val).strip()
-    if not s or s.lower() in {"-", "--", "─", "na", "#n/a", "n/a", "n.a.", "n.a", "null", "nil", "nan"}:
+    value_text = str(raw_value).strip()
+    if not value_text or value_text.lower() in {"-", "--", "─", "na", "#n/a", "n/a", "n.a.", "n.a", "null", "nil", "nan"}:
         return None, "missing"
-    if BDL_RE.match(s):
+    if BDL_RE.match(value_text):
         return None, "bdl"
-    s_clean = s.replace(",", "").strip().rstrip(".")
+    cleaned_text = value_text.replace(",", "").strip().rstrip(".")
     try:
-        return float(s_clean), "valid"
+        return float(cleaned_text), "valid"
     except ValueError:
         return None, "unparseable"
 
 
 def run_ingestion_audit(from_csv: bool = False) -> None:
     """Execute ingestion/normalization and emit the Markdown audit report."""
-    t0 = time.time()
+    start_time = time.time()
     RAW_EXTRACTED_DIR.mkdir(parents=True, exist_ok=True)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    out_csv = RAW_EXTRACTED_DIR / "cgwb_2019_2024_raw.csv"
+    output_csv_path = RAW_EXTRACTED_DIR / "cgwb_2019_2024_raw.csv"
 
-    file_metas: list[dict] = []
-    if from_csv and out_csv.exists():
-        print(f"Re-auditing from existing extracted CSV: {out_csv}")
-        df = pd.read_csv(out_csv, low_memory=False)
-        for yr in CGWB_YEARS:
-            fname = f"{yr}.pdf"
-            sub = df[df["source_file"] == fname]
-            pages_seen = int(sub["source_page"].max()) if len(sub) else 0
-            file_metas.append(
-                {"file": fname, "pages": pages_seen, "pages_without_table": [], "rows_extracted": len(sub)}
+    file_metadata_list: list[dict] = []
+    if from_csv and output_csv_path.exists():
+        print(f"Re-auditing from existing extracted CSV: {output_csv_path}")
+        records_df = pd.read_csv(output_csv_path, low_memory=False)
+        for report_year in CGWB_YEARS:
+            filename = f"{report_year}.pdf"
+            year_subset_df = records_df[records_df["source_file"] == filename]
+            pages_seen = int(year_subset_df["source_page"].max()) if len(year_subset_df) else 0
+            file_metadata_list.append(
+                {
+                    "file": filename,
+                    "pages": pages_seen,
+                    "pages_without_table": [],
+                    "rows_extracted": len(year_subset_df),
+                }
             )
     else:
-        dfs: list[pd.DataFrame] = []
-        for yr in CGWB_YEARS:
-            pdf_path = RAW_PDF_DIR / f"{yr}.pdf"
+        yearly_frames: list[pd.DataFrame] = []
+        for report_year in CGWB_YEARS:
+            pdf_path = RAW_PDF_DIR / f"{report_year}.pdf"
             if not pdf_path.exists():
                 print(f"[WARN] Missing {pdf_path}")
                 continue
-            t_yr = time.time()
-            df_yr, meta = extract_pdf_year(pdf_path, yr)
-            meta["elapsed_s"] = round(time.time() - t_yr, 2)
-            file_metas.append(meta)
-            dfs.append(df_yr)
+            year_start_time = time.time()
+            yearly_df, year_metadata = extract_pdf_year(pdf_path, report_year)
+            year_metadata["elapsed_s"] = round(time.time() - year_start_time, 2)
+            file_metadata_list.append(year_metadata)
+            yearly_frames.append(yearly_df)
             print(
-                f"Extracted {yr}.pdf: {meta['rows_extracted']} rows across {meta['pages']} pages "
-                f"(pages without table: {len(meta['pages_without_table'])}) in {meta['elapsed_s']}s"
+                f"Extracted {report_year}.pdf: {year_metadata['rows_extracted']} rows across {year_metadata['pages']} pages "
+                f"(pages without table: {len(year_metadata['pages_without_table'])}) in {year_metadata['elapsed_s']}s"
             )
-        df = pd.concat(dfs, ignore_index=True, sort=False)
+        records_df = pd.concat(yearly_frames, ignore_index=True, sort=False)
 
-    df["state_norm"] = df["state"].apply(normalize_state) if "state" in df.columns else None
-    if "season" not in df.columns:
-        df["season"] = None
-    df["season_norm"] = (
-        df["season"]
+    records_df["state_norm"] = records_df["state"].apply(normalize_state) if "state" in records_df.columns else None
+    if "season" not in records_df.columns:
+        records_df["season"] = None
+    records_df["season_norm"] = (
+        records_df["season"]
         .astype(str)
         .str.strip()
         .replace({"None": None, "nan": None, "": None, "-": None})
     )
 
-    lat_parsed = df.get("latitude_raw", pd.Series([None] * len(df))).apply(parse_coordinate)
-    lon_parsed = df.get("longitude_raw", pd.Series([None] * len(df))).apply(parse_coordinate)
-    df["latitude"] = [x[0] for x in lat_parsed]
-    df["lat_fmt"] = [x[1] for x in lat_parsed]
-    df["longitude"] = [x[0] for x in lon_parsed]
-    df["lon_fmt"] = [x[1] for x in lon_parsed]
+    lat_parsed = records_df.get("latitude_raw", pd.Series([None] * len(records_df))).apply(parse_coordinate)
+    lon_parsed = records_df.get("longitude_raw", pd.Series([None] * len(records_df))).apply(parse_coordinate)
+    records_df["latitude"] = [parsed_item[0] for parsed_item in lat_parsed]
+    records_df["lat_fmt"] = [parsed_item[1] for parsed_item in lat_parsed]
+    records_df["longitude"] = [parsed_item[0] for parsed_item in lon_parsed]
+    records_df["lon_fmt"] = [parsed_item[1] for parsed_item in lon_parsed]
 
     swapped_mask = (
-        df["latitude"].between(INDIA_LON_MIN, INDIA_LON_MAX, inclusive="both")
-        & df["longitude"].between(INDIA_LAT_MIN, INDIA_LAT_MAX, inclusive="both")
+        records_df["latitude"].between(INDIA_LON_MIN, INDIA_LON_MAX, inclusive="both")
+        & records_df["longitude"].between(INDIA_LAT_MIN, INDIA_LAT_MAX, inclusive="both")
     )
-    df["coords_swapped_detected"] = swapped_mask
+    records_df["coords_swapped_detected"] = swapped_mask
     if swapped_mask.any():
-        lat_tmp = df.loc[swapped_mask, "latitude"].copy()
-        df.loc[swapped_mask, "latitude"] = df.loc[swapped_mask, "longitude"]
-        df.loc[swapped_mask, "longitude"] = lat_tmp
+        swapped_lat_backup = records_df.loc[swapped_mask, "latitude"].copy()
+        records_df.loc[swapped_mask, "latitude"] = records_df.loc[swapped_mask, "longitude"]
+        records_df.loc[swapped_mask, "longitude"] = swapped_lat_backup
 
-    df["coords_valid_india"] = (
-        df["latitude"].between(INDIA_LAT_MIN, INDIA_LAT_MAX, inclusive="both")
-        & df["longitude"].between(INDIA_LON_MIN, INDIA_LON_MAX, inclusive="both")
+    records_df["coords_valid_india"] = (
+        records_df["latitude"].between(INDIA_LAT_MIN, INDIA_LAT_MAX, inclusive="both")
+        & records_df["longitude"].between(INDIA_LON_MIN, INDIA_LON_MAX, inclusive="both")
     )
 
     chem_summary: list[dict] = []
     for raw_col in CHEM_RAW_COLS:
         clean_col = raw_col.replace("_raw", "")
-        if raw_col not in df.columns:
-            df[clean_col] = float("nan")
-            df[f"{clean_col}_status"] = "not_in_schema"
+        if raw_col not in records_df.columns:
+            records_df[clean_col] = float("nan")
+            records_df[f"{clean_col}_status"] = "not_in_schema"
             chem_summary.append(
                 {"parameter": clean_col, "valid_pct": 0.0, "bdl_count": 0, "missing_pct": 100.0}
             )
             continue
-        parsed = df[raw_col].apply(parse_chem_value)
-        df[clean_col] = [x[0] for x in parsed]
-        statuses = pd.Series([x[1] for x in parsed], index=df.index)
-        df[f"{clean_col}_status"] = statuses
-        n_total = len(df)
-        n_valid = int((statuses == "valid").sum())
-        n_bdl = int((statuses == "bdl").sum())
-        n_miss = int((statuses == "missing").sum())
-        n_unp = int((statuses == "unparseable").sum())
+        parsed_values = records_df[raw_col].apply(parse_chem_value)
+        records_df[clean_col] = [parsed_item[0] for parsed_item in parsed_values]
+        statuses = pd.Series([parsed_item[1] for parsed_item in parsed_values], index=records_df.index)
+        records_df[f"{clean_col}_status"] = statuses
+        total_count = len(records_df)
+        valid_count = int((statuses == "valid").sum())
+        bdl_count = int((statuses == "bdl").sum())
+        missing_count = int((statuses == "missing").sum())
+        unparseable_count = int((statuses == "unparseable").sum())
         chem_summary.append(
             {
                 "parameter": clean_col,
-                "valid_count": n_valid,
-                "valid_pct": round(100.0 * n_valid / n_total, 2),
-                "bdl_count": n_bdl,
-                "missing_count": n_miss,
-                "unparseable_count": n_unp,
+                "valid_count": valid_count,
+                "valid_pct": round(100.0 * valid_count / total_count, 2),
+                "bdl_count": bdl_count,
+                "missing_count": missing_count,
+                "unparseable_count": unparseable_count,
             }
         )
 
-    df.to_csv(out_csv, index=False)
+    records_df.to_csv(output_csv_path, index=False)
     saved_parquet = False
     try:
-        out_pq = RAW_EXTRACTED_DIR / "cgwb_2019_2024_raw.parquet"
-        df.to_parquet(out_pq, index=False)
+        output_parquet_path = RAW_EXTRACTED_DIR / "cgwb_2019_2024_raw.parquet"
+        records_df.to_parquet(output_parquet_path, index=False)
         saved_parquet = True
     except Exception:
         pass
 
-    lines: list[str] = []
-    lines.append("# CGWB 2019–2024 Groundwater Dataset Ingestion & Schema Audit\n")
-    lines.append(f"- **Total raw rows extracted:** `{len(df):,}`")
-    lines.append(f"- **Unique normalized States/UTs:** `{df['state_norm'].nunique(dropna=True)}`")
-    lines.append(
+    report_lines: list[str] = []
+    report_lines.append("# CGWB 2019–2024 Groundwater Dataset Ingestion & Schema Audit\n")
+    report_lines.append(f"- **Total raw rows extracted:** `{len(records_df):,}`")
+    report_lines.append(f"- **Unique normalized States/UTs:** `{records_df['state_norm'].nunique(dropna=True)}`")
+    report_lines.append(
         f"- **Rows with valid India coordinates (`lat ∈ [6,38], lon ∈ [68,98]`):** "
-        f"`{int(df['coords_valid_india'].sum()):,}` ({100*df['coords_valid_india'].mean():.2f}%)"
+        f"`{int(records_df['coords_valid_india'].sum()):,}` ({100*records_df['coords_valid_india'].mean():.2f}%)"
     )
-    lines.append(
-        f"- **DMS coordinates parsed:** lat=`{int((df['lat_fmt']=='dms').sum()):,}`, "
-        f"lon=`{int((df['lon_fmt']=='dms').sum()):,}`"
+    report_lines.append(
+        f"- **DMS coordinates parsed:** lat=`{int((records_df['lat_fmt']=='dms').sum()):,}`, "
+        f"lon=`{int((records_df['lon_fmt']=='dms').sum()):,}`"
     )
-    lines.append(f"- **Swapped Lat/Lon rows corrected:** `{int(swapped_mask.sum()):,}`")
-    lines.append(f"- **Unified output:** `{out_csv}`" + (" (and Parquet)" if saved_parquet else ""))
-    lines.append("")
+    report_lines.append(f"- **Swapped Lat/Lon rows corrected:** `{int(swapped_mask.sum()):,}`")
+    report_lines.append(f"- **Unified output:** `{output_csv_path}`" + (" (and Parquet)" if saved_parquet else ""))
+    report_lines.append("")
 
-    lines.append("## 1. Per-File Extraction Summary (2019–2024)\n")
-    lines.append(
+    report_lines.append("## 1. Per-File Extraction Summary (2019–2024)\n")
+    report_lines.append(
         "| Year File | Pages | Pages w/o Table | Rows Extracted | Valid India Coords | Has `Well_ID` | Has `Season` | Has `SiO2` | Has `TDS` |"
     )
-    lines.append("|---|---:|---:|---:|---:|---|---|---|---|")
-    for m in file_metas:
-        sub = df[df["source_file"] == m["file"]]
-        has_wid = (
+    report_lines.append("|---|---:|---:|---:|---:|---|---|---|---|")
+    for file_meta in file_metadata_list:
+        file_subset_df = records_df[records_df["source_file"] == file_meta["file"]]
+        has_well_id = (
             "Yes"
             if (
-                "well_id" in sub.columns
-                and sub["well_id"].notna().any()
-                and (sub["well_id"].astype(str).str.strip() != "").any()
+                "well_id" in file_subset_df.columns
+                and file_subset_df["well_id"].notna().any()
+                and (file_subset_df["well_id"].astype(str).str.strip() != "").any()
             )
             else "No"
         )
-        has_sea = "Yes" if sub["season_norm"].notna().any() else "No"
-        has_sio2 = f"{100*(sub['sio2_status']=='valid').mean():.1f}%"
-        has_tds = f"{100*(sub['tds_status']=='valid').mean():.1f}%"
-        valid_c = int(sub["coords_valid_india"].sum())
-        lines.append(
-            f"| `{m['file']}` | {m['pages']} | {len(m['pages_without_table'])} | {m['rows_extracted']:,} | "
-            f"{valid_c:,} | {has_wid} | {has_sea} | {has_sio2} | {has_tds} |"
+        has_season = "Yes" if file_subset_df["season_norm"].notna().any() else "No"
+        sio2_pct = f"{100*(file_subset_df['sio2_status']=='valid').mean():.1f}%"
+        tds_pct = f"{100*(file_subset_df['tds_status']=='valid').mean():.1f}%"
+        valid_coord_count = int(file_subset_df["coords_valid_india"].sum())
+        report_lines.append(
+            f"| `{file_meta['file']}` | {file_meta['pages']} | {len(file_meta['pages_without_table'])} | "
+            f"{file_meta['rows_extracted']:,} | {valid_coord_count:,} | {has_well_id} | {has_season} | "
+            f"{sio2_pct} | {tds_pct} |"
         )
-    lines.append("")
+    report_lines.append("")
 
-    lines.append("## 2. Parameter Availability & BDL Summary (All Years Combined)\n")
-    lines.append("| Parameter | Valid Count | Valid (%) | BDL / `<x` Count | Missing | Unparseable |")
-    lines.append("|---|---:|---:|---:|---:|---:|")
-    for cs in chem_summary:
-        lines.append(
-            f"| `{cs['parameter']}` | {cs.get('valid_count', 0):,} | {cs['valid_pct']:.2f}% | "
-            f"{cs['bdl_count']:,} | {cs.get('missing_count', 0):,} | {cs.get('unparseable_count', 0):,} |"
+    report_lines.append("## 2. Parameter Availability & BDL Summary (All Years Combined)\n")
+    report_lines.append("| Parameter | Valid Count | Valid (%) | BDL / `<x` Count | Missing | Unparseable |")
+    report_lines.append("|---|---:|---:|---:|---:|---:|")
+    for chem_stat in chem_summary:
+        report_lines.append(
+            f"| `{chem_stat['parameter']}` | {chem_stat.get('valid_count', 0):,} | {chem_stat['valid_pct']:.2f}% | "
+            f"{chem_stat['bdl_count']:,} | {chem_stat.get('missing_count', 0):,} | "
+            f"{chem_stat.get('unparseable_count', 0):,} |"
         )
-    lines.append("")
+    report_lines.append("")
 
-    lines.append("## 3. Sample Counts by State/UT and Year\n")
-    piv = df.fillna({"state_norm": "UNKNOWN"}).pivot_table(
+    report_lines.append("## 3. Sample Counts by State/UT and Year\n")
+    state_year_pivot = records_df.fillna({"state_norm": "UNKNOWN"}).pivot_table(
         index="state_norm", columns="source_year", values="source_page", aggfunc="count", fill_value=0
     )
-    piv["Total"] = piv.sum(axis=1)
-    piv = piv.sort_values("Total", ascending=False)
-    years = [c for c in piv.columns if c != "Total"]
-    lines.append("| State / UT | " + " | ".join(str(y) for y in years) + " | Total |")
-    lines.append("|---|" + "|".join(["---:"] * (len(years) + 1)) + "|")
-    for st, row in piv.iterrows():
-        vals = " | ".join(f"{int(row[y]):,}" for y in years)
-        lines.append(f"| {st} | {vals} | {int(row['Total']):,} |")
-    lines.append("")
+    state_year_pivot["Total"] = state_year_pivot.sum(axis=1)
+    state_year_pivot = state_year_pivot.sort_values("Total", ascending=False)
+    year_columns = [col_name for col_name in state_year_pivot.columns if col_name != "Total"]
+    report_lines.append("| State / UT | " + " | ".join(str(year_col) for year_col in year_columns) + " | Total |")
+    report_lines.append("|---|" + "|".join(["---:"] * (len(year_columns) + 1)) + "|")
+    for state_name, pivot_row in state_year_pivot.iterrows():
+        formatted_values = " | ".join(f"{int(pivot_row[year_col]):,}" for year_col in year_columns)
+        report_lines.append(f"| {state_name} | {formatted_values} | {int(pivot_row['Total']):,} |")
+    report_lines.append("")
 
-    if df["season_norm"].notna().any():
-        lines.append("## 4. Season Breakdown (Where Reported)\n")
-        sc = df["season_norm"].fillna("Not Specified").value_counts()
-        lines.append("| Season | Count |")
-        lines.append("|---|---:|")
-        for k, v in sc.items():
-            lines.append(f"| {k} | {int(v):,} |")
-        lines.append("")
+    if records_df["season_norm"].notna().any():
+        report_lines.append("## 4. Season Breakdown (Where Reported)\n")
+        season_counts = records_df["season_norm"].fillna("Not Specified").value_counts()
+        report_lines.append("| Season | Count |")
+        report_lines.append("|---|---:|")
+        for season_label, sample_count in season_counts.items():
+            report_lines.append(f"| {season_label} | {int(sample_count):,} |")
+        report_lines.append("")
 
-    OUT_REPORT.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Ingestion audit complete in {time.time() - t0:.1f}s -> {OUT_REPORT}")
+    OUT_REPORT.write_text("\n".join(report_lines), encoding="utf-8")
+    print(f"Ingestion audit complete in {time.time() - start_time:.1f}s -> {OUT_REPORT}")
 
 
 if __name__ == "__main__":

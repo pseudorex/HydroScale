@@ -9,16 +9,16 @@ from eval.dataset_ingestion_audit import parse_chem_value
 
 
 def test_parse_coordinate_decimal_and_dms():
-    val_dec, fmt_dec = parse_coordinate("22.376073")
-    assert fmt_dec == "decimal"
-    assert val_dec == pytest.approx(22.376073, abs=1e-6)
+    decimal_value, decimal_format = parse_coordinate("22.376073")
+    assert decimal_format == "decimal"
+    assert decimal_value == pytest.approx(22.376073, abs=1e-6)
 
-    val_dms, fmt_dms = parse_coordinate("23°22'12\"")
-    assert fmt_dms == "dms"
-    assert val_dms == pytest.approx(23.37, abs=1e-4)
+    dms_value, dms_format = parse_coordinate("23°22'12\"")
+    assert dms_format == "dms"
+    assert dms_value == pytest.approx(23.37, abs=1e-4)
 
-    val_miss, fmt_miss = parse_coordinate("#N/A")
-    assert val_miss is None and fmt_miss == "missing"
+    missing_value, missing_format = parse_coordinate("#N/A")
+    assert missing_value is None and missing_format == "missing"
 
 
 def test_normalize_state_variants():

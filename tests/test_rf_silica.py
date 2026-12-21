@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from app.services.qa.rf_silica import (
     SilicaRandomForestImputer,
@@ -14,54 +13,54 @@ from app.services.qa.rf_silica import (
 )
 
 
-def _make_synthetic_silica_df(n: int = 80, seed: int = 42) -> pd.DataFrame:
+def _make_synthetic_silica_df(sample_count: int = 80, seed: int = 42) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     states = ["Madhya Pradesh", "Gujarat", "Uttar Pradesh", "Haryana", "West Bengal"]
-    rows = []
-    for i in range(n):
-        st = states[i % len(states)]
-        hco3 = float(150.0 + (i % 10) * 25.0 + rng.normal(0, 5))
-        ca = float(30.0 + (i % 8) * 8.0)
-        cl = float(40.0 + (i % 6) * 15.0)
+    synthetic_rows = []
+    for sample_idx in range(sample_count):
+        state_name = states[sample_idx % len(states)]
+        bicarbonate = float(150.0 + (sample_idx % 10) * 25.0 + rng.normal(0, 5))
+        calcium = float(30.0 + (sample_idx % 8) * 8.0)
+        chloride = float(40.0 + (sample_idx % 6) * 15.0)
         # Geochemical signal: silica rises with HCO3/silicate weathering
-        true_sio2 = float(np.clip(8.0 + 0.08 * hco3 + 0.1 * ca - 0.03 * cl, 2.0, 90.0))
-        rows.append(
+        true_silica = float(np.clip(8.0 + 0.08 * bicarbonate + 0.1 * calcium - 0.03 * chloride, 2.0, 90.0))
+        synthetic_rows.append(
             {
-                "year": 2021 if i % 2 == 0 else 2024,
-                "state_norm": st,
-                "season_norm": "pre" if i % 2 == 0 else "post",
-                "latitude": 20.0 + (i % 5) * 2.0 + float(rng.normal(0, 0.05)),
-                "longitude": 74.0 + (i % 5) * 2.0 + float(rng.normal(0, 0.05)),
-                "ph": 7.4 + (i % 4) * 0.2,
-                "ec": 650.0 + i * 10.0,
-                "ca": ca,
-                "mg": 20.0 + (i % 5) * 4.0,
-                "na": 40.0 + (i % 7) * 6.0,
+                "year": 2021 if sample_idx % 2 == 0 else 2024,
+                "state_norm": state_name,
+                "season_norm": "Pre-Monsoon" if sample_idx % 2 == 0 else "Post-Monsoon",
+                "latitude": 20.0 + (sample_idx % 5) * 2.0 + float(rng.normal(0, 0.05)),
+                "longitude": 74.0 + (sample_idx % 5) * 2.0 + float(rng.normal(0, 0.05)),
+                "ph": 7.4 + (sample_idx % 4) * 0.2,
+                "ec": 650.0 + sample_idx * 10.0,
+                "ca": calcium,
+                "mg": 20.0 + (sample_idx % 5) * 4.0,
+                "na": 40.0 + (sample_idx % 7) * 6.0,
                 "k": 3.0,
-                "hco3": hco3,
-                "cl": cl,
-                "so4": 25.0 + (i % 4) * 5.0,
+                "hco3": bicarbonate,
+                "cl": chloride,
+                "so4": 25.0 + (sample_idx % 4) * 5.0,
                 "no3": 12.0,
                 "f": 0.5,
-                "sio2": true_sio2,
+                "sio2": true_silica,
                 "sio2_status": "valid",
                 "is_outlier_iforest": False,
-                "gsi_geology": "basalt" if i % 2 == 0 else "alluvium",
+                "gsi_geology": "basalt" if sample_idx % 2 == 0 else "alluvium",
             }
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(synthetic_rows)
 
 
 def test_corrupted_batch_and_outlier_masking():
-    df = _make_synthetic_silica_df(30)
+    synthetic_df = _make_synthetic_silica_df(30)
     # Inject Karnataka 2019 near-zero artifact, >150 spike, iForest outlier, and valid WB zero
-    df.loc[0, ["state_norm", "year", "sio2"]] = ["Karnataka", 2019, 0.02]
-    df.loc[1, "sio2"] = 250.0
-    df.loc[2, "is_outlier_iforest"] = True
-    df.loc[3, ["state_norm", "year", "sio2"]] = ["West Bengal", 2024, 0.0]
+    synthetic_df.loc[0, ["state_norm", "year", "sio2"]] = ["Karnataka", 2019, 0.02]
+    synthetic_df.loc[1, "sio2"] = 250.0
+    synthetic_df.loc[2, "is_outlier_iforest"] = True
+    synthetic_df.loc[3, ["state_norm", "year", "sio2"]] = ["West Bengal", 2024, 0.0]
 
-    train_mask = identify_valid_silica_training_mask(df)
-    preserve_mask = identify_preservable_measured_silica(df)
+    train_mask = identify_valid_silica_training_mask(synthetic_df)
+    preserve_mask = identify_preservable_measured_silica(synthetic_df)
 
     assert bool(train_mask.iloc[0]) is False
     assert bool(train_mask.iloc[1]) is False
@@ -73,25 +72,25 @@ def test_corrupted_batch_and_outlier_masking():
 
 
 def test_predict_is_strictly_target_leakage_free():
-    df = _make_synthetic_silica_df(60)
-    df_train = df.iloc[:45].copy()
-    df_test_clean = df.iloc[45:].copy()
+    synthetic_df = _make_synthetic_silica_df(60)
+    train_df = synthetic_df.iloc[:45].copy()
+    test_clean_df = synthetic_df.iloc[45:].copy()
 
     imputer = SilicaRandomForestImputer(include_spatial=True, n_estimators=50, random_state=42, n_jobs=1)
-    imputer.fit(df_train)
+    imputer.fit(train_df)
 
-    preds_clean = imputer.predict(df_test_clean)
+    preds_clean = imputer.predict(test_clean_df)
 
     # Corrupt or drop target column in test set; predictions must remain identical
-    df_test_poisoned = df_test_clean.copy()
-    df_test_poisoned["sio2"] = 99999.0
-    preds_poisoned = imputer.predict(df_test_poisoned)
+    test_poisoned_df = test_clean_df.copy()
+    test_poisoned_df["sio2"] = 99999.0
+    preds_poisoned = imputer.predict(test_poisoned_df)
 
-    df_test_null = df_test_clean.copy()
-    df_test_null["sio2"] = np.nan
-    preds_null = imputer.predict(df_test_null)
+    test_null_df = test_clean_df.copy()
+    test_null_df["sio2"] = np.nan
+    preds_null = imputer.predict(test_null_df)
 
-    preds_dropped = imputer.predict(df_test_clean.drop(columns=["sio2"]))
+    preds_dropped = imputer.predict(test_clean_df.drop(columns=["sio2"]))
 
     np.testing.assert_allclose(preds_clean, preds_poisoned, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(preds_clean, preds_null, rtol=1e-12, atol=1e-12)
@@ -99,9 +98,9 @@ def test_predict_is_strictly_target_leakage_free():
 
 
 def test_transform_flags_estimated_rows_and_supports_unseen_geology():
-    df = _make_synthetic_silica_df(60)
-    df.loc[50:, "sio2"] = np.nan
-    df.loc[55:, "gsi_geology"] = "granite_unseen_in_train"
+    synthetic_df = _make_synthetic_silica_df(60)
+    synthetic_df.loc[50:, "sio2"] = np.nan
+    synthetic_df.loc[55:, "gsi_geology"] = "granite_unseen_in_train"
 
     imputer = SilicaRandomForestImputer(
         include_spatial=True,
@@ -109,19 +108,19 @@ def test_transform_flags_estimated_rows_and_supports_unseen_geology():
         n_estimators=50,
         random_state=42,
     )
-    out = imputer.fit_transform(df)
+    imputed_df = imputer.fit_transform(synthetic_df)
 
-    assert out["sio2"].isna().sum() == 0
-    assert (out.loc[:49, "is_silica_estimated"] == False).all()  # noqa: E712
-    assert (out.loc[50:, "is_silica_estimated"] == True).all()  # noqa: E712
-    assert (out.loc[50:, "sio2_status"] == "rf_estimated").all()
-    assert (out["sio2"] >= 0.5).all() and (out["sio2"] <= 150.0).all()
+    assert imputed_df["sio2"].isna().sum() == 0
+    assert (imputed_df.loc[:49, "is_silica_estimated"] == False).all()  # noqa: E712
+    assert (imputed_df.loc[50:, "is_silica_estimated"] == True).all()  # noqa: E712
+    assert (imputed_df.loc[50:, "sio2_status"] == "rf_estimated").all()
+    assert (imputed_df["sio2"] >= 0.5).all() and (imputed_df["sio2"] <= 150.0).all()
 
 
 def test_evaluate_silica_rf_cv_runs_all_schemes():
-    df = _make_synthetic_silica_df(80)
-    res = evaluate_silica_rf_cv(
-        df,
+    synthetic_df = _make_synthetic_silica_df(80)
+    cv_results = evaluate_silica_rf_cv(
+        synthetic_df,
         include_spatial=True,
         n_splits=5,
         n_spatial_blocks=10,
@@ -129,9 +128,9 @@ def test_evaluate_silica_rf_cv_runs_all_schemes():
         min_samples_leaf=2,
         random_state=42,
     )
-    assert res["n_samples"] == 80
-    assert set(res["schemes"].keys()) == {"random_5fold", "spatial_block_5fold", "leave_state_group_5fold"}
-    for scheme_metrics in res["schemes"].values():
+    assert cv_results["n_samples"] == 80
+    assert set(cv_results["schemes"].keys()) == {"random_5fold", "spatial_block_5fold", "leave_state_group_5fold"}
+    for scheme_metrics in cv_results["schemes"].values():
         assert scheme_metrics["oof_rmse"] >= 0.0
         assert scheme_metrics["oof_mae"] >= 0.0
         assert len(scheme_metrics["folds"]) == 5

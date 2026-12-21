@@ -24,7 +24,7 @@ def test_normalize_well_id():
 
 def test_spatial_100m_and_well_id_distance_guard():
     # ~0.00045 deg lat ≈ 50 m; ~0.0022 deg lat ≈ 245 m; 1.0 deg ≈ 111 km
-    df = pd.DataFrame(
+    sample_wells_df = pd.DataFrame(
         [
             {"well_id": None, "state_norm": "Tamil Nadu", "year": 2023, "latitude": 13.0000, "longitude": 80.2000},
             {"well_id": None, "state_norm": "Tamil Nadu", "year": 2024, "latitude": 13.00045, "longitude": 80.2000},  # ~50m
@@ -37,21 +37,21 @@ def test_spatial_100m_and_well_id_distance_guard():
     assert haversine_distance_m(13.0000, 80.2000, 13.00045, 80.2000) < 100.0
     assert haversine_distance_m(13.0000, 80.2000, 13.0025, 80.2000) > 100.0
 
-    matched = match_repeat_wells(df, max_distance_m=100.0, max_well_id_distance_m=500.0)
+    matched_df = match_repeat_wells(sample_wells_df, max_distance_m=100.0, max_well_id_distance_m=500.0)
     # Rows 0 and 1 share matched_well_id via spatial_100m
-    assert matched.loc[0, "matched_well_id"] == matched.loc[1, "matched_well_id"]
-    assert matched.loc[0, "well_match_method"] == "spatial_100m"
-    assert matched.loc[2, "matched_well_id"] != matched.loc[0, "matched_well_id"]
-    assert matched.loc[2, "well_match_method"] == "singleton"
+    assert matched_df.loc[0, "matched_well_id"] == matched_df.loc[1, "matched_well_id"]
+    assert matched_df.loc[0, "well_match_method"] == "spatial_100m"
+    assert matched_df.loc[2, "matched_well_id"] != matched_df.loc[0, "matched_well_id"]
+    assert matched_df.loc[2, "well_match_method"] == "singleton"
 
     # Rows 3 and 4 share normalized well_id within 500 m; row 5 (>600 km) must NOT merge
-    assert matched.loc[3, "matched_well_id"] == matched.loc[4, "matched_well_id"]
-    assert matched.loc[3, "well_match_method"] == "well_id"
-    assert matched.loc[5, "matched_well_id"] != matched.loc[3, "matched_well_id"]
+    assert matched_df.loc[3, "matched_well_id"] == matched_df.loc[4, "matched_well_id"]
+    assert matched_df.loc[3, "well_match_method"] == "well_id"
+    assert matched_df.loc[5, "matched_well_id"] != matched_df.loc[3, "matched_well_id"]
 
 
 def test_temporal_variance_and_seasonal_deltas():
-    df = pd.DataFrame(
+    observations_df = pd.DataFrame(
         [
             {
                 "well_id": None,
@@ -118,23 +118,23 @@ def test_temporal_variance_and_seasonal_deltas():
             },
         ]
     )
-    matched = match_repeat_wells(df, max_distance_m=100.0)
-    assert matched["matched_well_id"].nunique() == 1
-    assert matched["well_obs_count"].iloc[0] == 3
-    assert matched["well_year_count"].iloc[0] == 2
+    matched_df = match_repeat_wells(observations_df, max_distance_m=100.0)
+    assert matched_df["matched_well_id"].nunique() == 1
+    assert matched_df["well_obs_count"].iloc[0] == 3
+    assert matched_df["well_year_count"].iloc[0] == 2
 
-    stats = compute_well_temporal_variance(matched, min_obs=2, require_multi_year=True)
-    assert len(stats) == 1
-    assert stats["ec_median"].iloc[0] == pytest.approx(1000.0)
-    assert stats["ec_p90"].iloc[0] == pytest.approx(1320.0)
-    assert stats["ec_p90_to_median"].iloc[0] == pytest.approx(1.32)
+    well_stats_df = compute_well_temporal_variance(matched_df, min_obs=2, require_multi_year=True)
+    assert len(well_stats_df) == 1
+    assert well_stats_df["ec_median"].iloc[0] == pytest.approx(1000.0)
+    assert well_stats_df["ec_p90"].iloc[0] == pytest.approx(1320.0)
+    assert well_stats_df["ec_p90_to_median"].iloc[0] == pytest.approx(1.32)
 
-    seasonal = compute_seasonal_paired_deltas(matched)
-    assert len(seasonal) == 1
-    assert seasonal["ec_post_minus_pre"].iloc[0] == pytest.approx(-600.0)
-    assert seasonal["ec_post_to_pre_ratio"].iloc[0] == pytest.approx(800.0 / 1400.0)
+    seasonal_deltas_df = compute_seasonal_paired_deltas(matched_df)
+    assert len(seasonal_deltas_df) == 1
+    assert seasonal_deltas_df["ec_post_minus_pre"].iloc[0] == pytest.approx(-600.0)
+    assert seasonal_deltas_df["ec_post_to_pre_ratio"].iloc[0] == pytest.approx(800.0 / 1400.0)
 
-    hub_df = summarize_dc_hub_variance(stats)
-    chennai_row = hub_df[hub_df["hub"] == "Chennai"].iloc[0]
+    hub_summary_df = summarize_dc_hub_variance(well_stats_df)
+    chennai_row = hub_summary_df[hub_summary_df["hub"] == "Chennai"].iloc[0]
     assert chennai_row["n_repeat_wells"] == 1
     assert chennai_row["ec_median_p90_ratio"] == pytest.approx(1.32)

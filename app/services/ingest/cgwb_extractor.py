@@ -154,175 +154,177 @@ DMS_PATTERN = re.compile(
 def _norm_header(cell: Any) -> str:
     if cell is None:
         return ""
-    text = str(cell).strip()
+    header_text = str(cell).strip()
     # Collapse multiple spaces inside line while preserving single newlines for lookup fallback
-    cleaned = re.sub(r"[ \t]+", " ", text).lower()
-    if cleaned in HEADER_ALIASES:
-        return HEADER_ALIASES[cleaned]
-    one_line = re.sub(r"\s+", " ", text).strip().lower()
-    if one_line in HEADER_ALIASES:
-        return HEADER_ALIASES[one_line]
+    collapsed_header = re.sub(r"[ \t]+", " ", header_text).lower()
+    if collapsed_header in HEADER_ALIASES:
+        return HEADER_ALIASES[collapsed_header]
+    single_line_header = re.sub(r"\s+", " ", header_text).strip().lower()
+    if single_line_header in HEADER_ALIASES:
+        return HEADER_ALIASES[single_line_header]
     # Slugify unknown headers (e.g., Mn, Cu, Pb, Zn, Ni, Cd, Cr)
-    slug = re.sub(r"[^a-z0-9]+", "_", one_line).strip("_")
+    slug = re.sub(r"[^a-z0-9]+", "_", single_line_header).strip("_")
     return slug or "unknown"
 
 
-def _is_header_or_banner_row(row: list[Any]) -> bool:
-    first = str(row[0] or "").strip().lower()
-    second = str(row[1] or "").strip().lower() if len(row) > 1 else ""
-    if first.startswith("central ground water board"):
+def _is_header_or_banner_row(row_cells: list[Any]) -> bool:
+    first_cell = str(row_cells[0] or "").strip().lower()
+    second_cell = str(row_cells[1] or "").strip().lower() if len(row_cells) > 1 else ""
+    if first_cell.startswith("central ground water board"):
         return True
-    if first in {"well_id", "well id", "s. no.", "s.no", "sl_no"}:
+    if first_cell in {"well_id", "well id", "s. no.", "s.no", "sl_no"}:
         return True
-    if second in {"s. no.", "s.no", "year", "gems_id__w"}:
+    if second_cell in {"s. no.", "s.no", "year", "gems_id__w"}:
         return True
     return False
 
 
-def parse_coordinate(val: Any) -> tuple[float | None, str]:
+def parse_coordinate(raw_value: Any) -> tuple[float | None, str]:
     """Parse decimal degree or DMS coordinate string into decimal degrees and format tag."""
-    if val is None:
+    if raw_value is None:
         return None, "missing"
-    s = str(val).strip()
-    if not s or s.lower() in {"-", "--", "na", "#n/a", "n/a", "null", "nil", "bdl"}:
+    coord_text = str(raw_value).strip()
+    if not coord_text or coord_text.lower() in {"-", "--", "na", "#n/a", "n/a", "null", "nil", "bdl"}:
         return None, "missing"
     # Direct float
     try:
-        num = float(s)
-        return num, "decimal"
+        numeric_coord = float(coord_text)
+        return numeric_coord, "decimal"
     except ValueError:
         pass
     # DMS format (e.g., 23°22'12")
-    m = DMS_PATTERN.match(s)
-    if m:
-        deg, mins, secs, hemi = m.groups()
-        dd = float(deg) + float(mins) / 60.0 + float(secs) / 3600.0
-        if hemi and hemi.upper() in {"S", "W"}:
-            dd = -dd
-        return dd, "dms"
+    dms_match = DMS_PATTERN.match(coord_text)
+    if dms_match:
+        degrees, minutes, seconds, hemisphere = dms_match.groups()
+        decimal_degrees = float(degrees) + float(minutes) / 60.0 + float(seconds) / 3600.0
+        if hemisphere and hemisphere.upper() in {"S", "W"}:
+            decimal_degrees = -decimal_degrees
+        return decimal_degrees, "dms"
     return None, "unparseable"
 
 
-def normalize_state(val: Any) -> str | None:
-    if val is None:
+def normalize_state(raw_value: Any) -> str | None:
+    if raw_value is None:
         return None
-    s = re.sub(r"\s+", " ", str(val)).strip()
-    if not s or s.lower() in {"-", "#n/a", "na", "null"}:
+    state_text = re.sub(r"\s+", " ", str(raw_value)).strip()
+    if not state_text or state_text.lower() in {"-", "#n/a", "na", "null"}:
         return None
-    key = s.lower()
-    if key in STATE_NORMALIZATION:
-        return STATE_NORMALIZATION[key]
-    return s.title()
+    lookup_key = state_text.lower()
+    if lookup_key in STATE_NORMALIZATION:
+        return STATE_NORMALIZATION[lookup_key]
+    return state_text.title()
 
 
 def _extract_page_chunk(
-    args: tuple[str, int, int, int, list[str] | None]
+    chunk_args: tuple[str, int, int, int, list[str] | None]
 ) -> tuple[int, list[dict[str, Any]], list[int], int]:
-    """Worker function extracting tables for pages [start_idx, end_idx)."""
-    pdf_path_str, source_year, start_idx, end_idx, initial_cols = args
-    doc = pymupdf.open(pdf_path_str)
+    """Worker function extracting tables for pages [start_index, end_index)."""
+    pdf_path_str, source_year, start_index, end_index, initial_columns = chunk_args
+    pdf_document = pymupdf.open(pdf_path_str)
     pdf_name = Path(pdf_path_str).name
-    canonical_cols = list(initial_cols) if initial_cols else None
+    canonical_columns = list(initial_columns) if initial_columns else None
     records: list[dict[str, Any]] = []
     pages_without_table: list[int] = []
     header_variants_seen: set[tuple[str, ...]] = set()
 
-    for page_idx in range(start_idx, end_idx):
-        page = doc[page_idx]
-        tables = page.find_tables()
-        if not tables.tables:
-            pages_without_table.append(page_idx + 1)
+    for page_index in range(start_index, end_index):
+        page = pdf_document[page_index]
+        found_tables = page.find_tables()
+        if not found_tables.tables:
+            pages_without_table.append(page_index + 1)
             continue
 
-        for tbl in tables.tables:
-            rows = tbl.extract()
-            if not rows:
+        for pdf_table in found_tables.tables:
+            extracted_rows = pdf_table.extract()
+            if not extracted_rows:
                 continue
-            for r in rows:
-                first_cell = str(r[0] or "").strip().lower()
+            for table_row in extracted_rows:
+                first_cell = str(table_row[0] or "").strip().lower()
                 if first_cell.startswith("central ground water board"):
                     continue
-                if _is_header_or_banner_row(r):
-                    mapped = [_norm_header(c) for c in r]
-                    canonical_cols = mapped
-                    header_variants_seen.add(tuple(mapped))
+                if _is_header_or_banner_row(table_row):
+                    mapped_columns = [_norm_header(cell) for cell in table_row]
+                    canonical_columns = mapped_columns
+                    header_variants_seen.add(tuple(mapped_columns))
                     continue
 
-                if canonical_cols is None:
+                if canonical_columns is None:
                     continue
 
-                row_vals = list(r)
-                if len(row_vals) < len(canonical_cols):
-                    row_vals.extend([None] * (len(canonical_cols) - len(row_vals)))
-                elif len(row_vals) > len(canonical_cols):
-                    row_vals = row_vals[: len(canonical_cols)]
+                row_values = list(table_row)
+                if len(row_values) < len(canonical_columns):
+                    row_values.extend([None] * (len(canonical_columns) - len(row_values)))
+                elif len(row_values) > len(canonical_columns):
+                    row_values = row_values[: len(canonical_columns)]
 
-                if all(v is None or str(v).strip() == "" for v in row_vals):
+                if all(cell_value is None or str(cell_value).strip() == "" for cell_value in row_values):
                     continue
 
-                rec = dict(zip(canonical_cols, row_vals))
-                rec["source_file"] = pdf_name
-                rec["source_year"] = source_year
-                rec["source_page"] = page_idx + 1
-                records.append(rec)
+                record = dict(zip(canonical_columns, row_values))
+                record["source_file"] = pdf_name
+                record["source_year"] = source_year
+                record["source_page"] = page_index + 1
+                records.append(record)
 
-    doc.close()
-    return start_idx, records, pages_without_table, len(header_variants_seen)
+    pdf_document.close()
+    return start_index, records, pages_without_table, len(header_variants_seen)
 
 
 def _detect_initial_columns(pdf_path: Path) -> tuple[int, list[str] | None]:
-    doc = pymupdf.open(pdf_path)
-    total_pages = len(doc)
-    initial_cols: list[str] | None = None
-    for page_idx in range(min(3, total_pages)):
-        tables = doc[page_idx].find_tables()
-        if not tables.tables:
+    pdf_document = pymupdf.open(pdf_path)
+    total_pages = len(pdf_document)
+    initial_columns: list[str] | None = None
+    for page_index in range(min(3, total_pages)):
+        found_tables = pdf_document[page_index].find_tables()
+        if not found_tables.tables:
             continue
-        for r in tables.tables[0].extract():
-            if _is_header_or_banner_row(r) and not str(r[0] or "").strip().lower().startswith("central ground water board"):
-                initial_cols = [_norm_header(c) for c in r]
+        for table_row in found_tables.tables[0].extract():
+            if _is_header_or_banner_row(table_row) and not str(table_row[0] or "").strip().lower().startswith(
+                "central ground water board"
+            ):
+                initial_columns = [_norm_header(cell) for cell in table_row]
                 break
-        if initial_cols:
+        if initial_columns:
             break
-    doc.close()
-    return total_pages, initial_cols
+    pdf_document.close()
+    return total_pages, initial_columns
 
 
 def extract_pdf_year(
     pdf_path: Path, source_year: int, max_workers: int | None = None
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Extract all ruled tables from a single CGWB annual PDF using multiprocessing."""
-    total_pages, initial_cols = _detect_initial_columns(pdf_path)
-    workers = max_workers or min(12, max(1, (os.cpu_count() or 4) - 2))
-    chunk_size = max(8, (total_pages + workers - 1) // workers)
+    total_pages, initial_columns = _detect_initial_columns(pdf_path)
+    worker_count = max_workers or min(12, max(1, (os.cpu_count() or 4) - 2))
+    chunk_size = max(8, (total_pages + worker_count - 1) // worker_count)
 
-    tasks = [
-        (str(pdf_path), source_year, s, min(total_pages, s + chunk_size), initial_cols)
-        for s in range(0, total_pages, chunk_size)
+    chunk_tasks = [
+        (str(pdf_path), source_year, start_page, min(total_pages, start_page + chunk_size), initial_columns)
+        for start_page in range(0, total_pages, chunk_size)
     ]
 
     chunk_results: list[tuple[int, list[dict[str, Any]], list[int], int]] = []
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(_extract_page_chunk, t) for t in tasks]
-        for fut in as_completed(futures):
-            chunk_results.append(fut.result())
+    with ProcessPoolExecutor(max_workers=worker_count) as executor:
+        futures = [executor.submit(_extract_page_chunk, task_args) for task_args in chunk_tasks]
+        for completed_future in as_completed(futures):
+            chunk_results.append(completed_future.result())
 
-    chunk_results.sort(key=lambda x: x[0])
+    chunk_results.sort(key=lambda item: item[0])
     all_records: list[dict[str, Any]] = []
     pages_without_table: list[int] = []
-    variants = 0
-    for _, recs, missing_pgs, vcnt in chunk_results:
-        all_records.extend(recs)
-        pages_without_table.extend(missing_pgs)
-        variants = max(variants, vcnt)
+    max_header_variants = 0
+    for _, chunk_records, missing_pages, variant_count in chunk_results:
+        all_records.extend(chunk_records)
+        pages_without_table.extend(missing_pages)
+        max_header_variants = max(max_header_variants, variant_count)
 
-    df = pd.DataFrame(all_records)
-    meta = {
+    extracted_df = pd.DataFrame(all_records)
+    metadata = {
         "file": pdf_path.name,
         "pages": total_pages,
         "pages_without_table": sorted(pages_without_table),
-        "rows_extracted": len(df),
-        "columns": list(initial_cols or []),
-        "header_variants_count": variants,
+        "rows_extracted": len(extracted_df),
+        "columns": list(initial_columns or []),
+        "header_variants_count": max_header_variants,
     }
-    return df, meta
+    return extracted_df, metadata
